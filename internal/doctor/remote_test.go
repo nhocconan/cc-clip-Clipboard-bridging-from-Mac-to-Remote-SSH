@@ -23,6 +23,43 @@ func TestImageProbeCommandKeepsTokenOutOfCurlArgv(t *testing.T) {
 	if !strings.Contains(cmd, `printf 'header = "Authorization: Bearer %s"\n'`) {
 		t.Fatalf("image probe command must emit Authorization header through curl config: %s", cmd)
 	}
+	if !strings.Contains(cmd, `-w '\n`+imageProbeTimeMarker+`%{time_total}\n'`) {
+		t.Fatalf("image probe command must report curl's total time: %s", cmd)
+	}
+}
+
+// TestClassifyImageProbe pins the slow-type case: doctor passed while every
+// paste failed, because /clipboard/type answered correctly but in ~3s, and
+// Claude Code kills its TARGETS probe at 3s.
+func TestClassifyImageProbe(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name        string
+		out         string
+		err         error
+		wantOK      bool
+		wantContain string
+	}{
+		{"fast image", "{\"type\":\"image\",\"format\":\"png\"}\n\ncc-clip-type-seconds:0.452\n", nil, true, "verified from remote in 0.45s"},
+		{"fast text", "{\"type\":\"text\"}\n\ncc-clip-type-seconds:0.401\n", nil, true, "copy an image to test"},
+		{"slow image fails", "{\"type\":\"image\",\"format\":\"png\"}\n\ncc-clip-type-seconds:2.913\n", nil, false, "abandons its clipboard check after 3s"},
+		{"old daemon without timing", "{\"type\":\"image\",\"format\":\"png\"}", nil, true, "verified from remote)"},
+		{"ssh failure", "", fmt.Errorf("exit status 255"), false, "remote probe failed"},
+		{"garbage", "<html>proxy</html>\ncc-clip-type-seconds:0.1", nil, false, "unexpected response"},
+	}
+	for _, tt := range tests {
+		tt := tt
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got := classifyImageProbe(tt.out, tt.err)
+			if got.Name != "image-probe" || got.OK != tt.wantOK {
+				t.Fatalf("got %+v, want OK=%v", got, tt.wantOK)
+			}
+			if !strings.Contains(got.Message, tt.wantContain) {
+				t.Fatalf("message %q must contain %q", got.Message, tt.wantContain)
+			}
+		})
+	}
 }
 
 // TestClassifyTunnelCheck verifies that an SSH transport failure is reported

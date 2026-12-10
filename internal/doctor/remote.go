@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"os/exec"
 	"runtime"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/shunmei/cc-clip/internal/shim"
 	"github.com/shunmei/cc-clip/internal/token"
@@ -263,18 +265,57 @@ func runImageProbe(host string, port int) []CheckResult {
 	// This validates the full chain: remote -> tunnel -> daemon.
 	cmd := imageProbeCommand(port)
 	out, err := remoteExecNoForward(host, cmd)
+	return []CheckResult{classifyImageProbe(out, err)}
+}
+
+// claudeTargetsBudget is how long Claude Code waits for its
+// `xclip -o -t TARGETS` probe before it gives up and reports "No image found".
+// The shim spends that time on the tunnel round trips plus /clipboard/type.
+const claudeTargetsBudget = 3 * time.Second
+
+// imageProbeSlowAfter leaves headroom under claudeTargetsBudget for the
+// shim's own process start-up and TCP probe.
+const imageProbeSlowAfter = 2 * time.Second
+
+const imageProbeTimeMarker = "cc-clip-type-seconds:"
+
+func classifyImageProbe(out string, err error) CheckResult {
 	if err != nil {
-		return []CheckResult{{"image-probe", false, fmt.Sprintf("remote probe failed: %v (%s)", err, strings.TrimSpace(out))}}
+		return CheckResult{"image-probe", false, fmt.Sprintf("remote probe failed: %v (%s)", err, strings.TrimSpace(out))}
 	}
 
+	body, elapsed, timed := splitImageProbeTiming(out)
+	if timed && elapsed >= imageProbeSlowAfter {
+		return CheckResult{"image-probe", false, fmt.Sprintf(
+			"clipboard type took %.1fs from the remote; Claude Code abandons its clipboard check after %.0fs and reports \"No image found\" (response: %s)",
+			elapsed.Seconds(), claudeTargetsBudget.Seconds(), body)}
+	}
+	took := ""
+	if timed {
+		took = fmt.Sprintf(" in %.2fs", elapsed.Seconds())
+	}
+	if strings.Contains(body, `"type":"image"`) {
+		return CheckResult{"image-probe", true, "clipboard has image (verified from remote" + took + ")"}
+	}
+	if strings.Contains(body, `"type":`) {
+		return CheckResult{"image-probe", true, fmt.Sprintf("remote response%s: %s (copy an image to test)", took, body)}
+	}
+	return CheckResult{"image-probe", false, fmt.Sprintf("unexpected response: %s", body)}
+}
+
+// splitImageProbeTiming separates curl's appended timing line from the JSON.
+func splitImageProbeTiming(out string) (string, time.Duration, bool) {
 	out = strings.TrimSpace(out)
-	if strings.Contains(out, `"type":"image"`) {
-		return []CheckResult{{"image-probe", true, "clipboard has image (verified from remote)"}}
+	idx := strings.LastIndex(out, imageProbeTimeMarker)
+	if idx < 0 {
+		return out, 0, false
 	}
-	if strings.Contains(out, `"type":`) {
-		return []CheckResult{{"image-probe", true, fmt.Sprintf("remote response: %s (copy an image to test)", out)}}
+	body := strings.TrimSpace(out[:idx])
+	secs, err := strconv.ParseFloat(strings.TrimSpace(out[idx+len(imageProbeTimeMarker):]), 64)
+	if err != nil || secs < 0 {
+		return body, 0, false
 	}
-	return []CheckResult{{"image-probe", false, fmt.Sprintf("unexpected response: %s", out)}}
+	return body, time.Duration(secs * float64(time.Second)), true
 }
 
 func imageProbeCommand(port int) string {
@@ -283,8 +324,9 @@ func imageProbeCommand(port int) string {
 			`{ printf 'header = "Authorization: Bearer %%s"\n' "$TOKEN"; `+
 			`printf 'header = "User-Agent: cc-clip/0.1"\n'; } | `+
 			`curl -sf --max-time 5 -K - `+
+			`-w '\n%s%%{time_total}\n' `+
 			`"http://127.0.0.1:%d/clipboard/type"`,
-		port)
+		imageProbeTimeMarker, port)
 }
 
 // checkTokenMatch verifies the remote token matches the local daemon token.

@@ -16,8 +16,8 @@ const cjkSample = "中文·テスト"
 // fakeClipboardTools puts fake pbcopy, pbpaste and pngpaste first on PATH.
 // Each fake records the environment it was started with into dir/<name>.env;
 // the scripts find dir from $0, so no path is quoted into them. The fake
-// pngpaste fails, so Type() falls through to pbpaste even on a machine whose
-// real pngpaste would find an image.
+// osascript and pngpaste fail, so Type() falls through to pbpaste even on a
+// machine whose real pasteboard holds an image.
 func fakeClipboardTools(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -25,6 +25,9 @@ func fakeClipboardTools(t *testing.T) string {
 		"pbcopy":   "d=$(dirname \"$0\")\n/usr/bin/env > \"$d/pbcopy.env\"\ncat > \"$d/pbcopy.stdin\"\n",
 		"pbpaste":  "d=$(dirname \"$0\")\n/usr/bin/env > \"$d/pbpaste.env\"\nprintf '%s' '" + cjkSample + "'\n",
 		"pngpaste": "exit 1\n",
+		// A failing type query sends Type() down the read-the-data path,
+		// whatever the real pasteboard of the machine running the test holds.
+		"osascript": "exit 1\n",
 	}
 	for name, body := range scripts {
 		path := filepath.Join(dir, name)

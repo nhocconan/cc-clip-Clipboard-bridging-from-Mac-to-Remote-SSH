@@ -311,6 +311,31 @@ Verify with `which xclip` — it should point to `~/.local/bin/xclip`.
 - **Screenshot to clipboard:** `Cmd + Shift + Ctrl + 4` (select area) or `Cmd + Shift + Ctrl + 3` (full screen)
 - **Copy from an app:** Right-click an image → Copy Image
 
+## "Pasting…" Then "No image found" With an Image Copied
+
+**Symptom:** Claude Code shows `Pasting…`, then `No image found in clipboard`,
+although the Mac clipboard holds a screenshot. `cc-clip doctor --host` may
+still pass. Small images paste fine; some screenshots fail every time.
+
+**Cause:** Claude Code kills its `xclip -selection clipboard -o -t TARGETS`
+check after **3 seconds** and never asks for the image. Before v0.13.8 the Mac
+daemon answered that check by rendering the whole PNG with `pngpaste`. When the
+app that owns the clipboard provides a large image lazily, each render took
+2.5-3.5s, so the check plus the SSH round trips ran past 3s.
+
+**Fix:** Update the Mac side to v0.13.8 or later (`cc-clip update`). The daemon
+now answers the type check from the pasteboard's declared types in about 0.1s,
+starts the PNG render in the background, and serves the image read that follows
+from that render. Check the timing from the remote:
+
+```bash
+cc-clip doctor --host myserver   # image-probe reports the round trip, fails at 2s or more
+ssh myserver 'time xclip -selection clipboard -o -t TARGETS'
+```
+
+On macOS, `log show --last 10m --predicate 'process == "pngpaste"'` lists
+each `pngpaste` run with timestamps, which shows how long each render took.
+
 ## Clipboard-History Manager "Paste" Button Bypasses cc-clip
 
 **Symptom:** You copied an image, but pasting it into remote Claude Code / Codex
